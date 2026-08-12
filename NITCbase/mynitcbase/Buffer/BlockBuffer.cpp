@@ -10,10 +10,34 @@ BlockBuffer::BlockBuffer(int blockNum) {
 
 RecBuffer::RecBuffer(int blockNum) : BlockBuffer::BlockBuffer(blockNum) {}
 
-int BlockBuffer::getHeader(struct HeadInfo *head) {
-  unsigned char buffer[BLOCK_SIZE];
+int BlockBuffer::loadBlockAndGetBufferPtr(unsigned char **buffPtr) {
+  // Check if blockNum is already in buffer
+  int bufferNum = StaticBuffer::getBufferNum(this->blockNum);
+  
+  if (bufferNum == E_BLOCKNOTINBUFFER) {
+    // Block not in buffer, get a free buffer and load from disk
+    bufferNum = StaticBuffer::getFreeBuffer(this->blockNum);
+    if (bufferNum < 0) {
+      return bufferNum;
+    }
+    
+    // Load block from disk into buffer
+    unsigned char *bufPtr = StaticBuffer::blocks[bufferNum];
+    int ret = Disk::readBlock(bufPtr, this->blockNum);
+    if (ret != SUCCESS) {
+      return ret;
+    }
+  }
+  
+  // Return pointer to buffer block
+  *buffPtr = StaticBuffer::blocks[bufferNum];
+  return SUCCESS;
+}
 
-  int ret = Disk::readBlock(buffer, this->blockNum);
+int BlockBuffer::getHeader(struct HeadInfo *head) {
+  unsigned char *buffer;
+
+  int ret = this->loadBlockAndGetBufferPtr(&buffer);
   if (ret != SUCCESS) {
     return ret;
   }
@@ -33,9 +57,9 @@ int RecBuffer::getRecord(union Attribute *rec, int slotNum) {
   int attrCount = head.numAttrs;
   int slotCount = head.numSlots;
 
-  // read the block at blockNum into a buffer
-  unsigned char buffer[BLOCK_SIZE];
-  ret = Disk::readBlock(buffer, this->blockNum);
+  // get pointer to buffer block
+  unsigned char *buffer;
+  ret = this->loadBlockAndGetBufferPtr(&buffer);
   if (ret != SUCCESS) {
     return ret;
   }
@@ -48,7 +72,6 @@ int RecBuffer::getRecord(union Attribute *rec, int slotNum) {
 
   return SUCCESS;
 }
-1
 int RecBuffer::setRecord(union Attribute *rec, int slotNum) {
   struct HeadInfo head;
 
@@ -61,14 +84,15 @@ int RecBuffer::setRecord(union Attribute *rec, int slotNum) {
   int slotCount = head.numSlots;
   int recordSize = attrCount * ATTR_SIZE;
 
-  unsigned char buffer[BLOCK_SIZE];
-  ret = Disk::readBlock(buffer, this->blockNum);
+  unsigned char *buffer;
+  ret = this->loadBlockAndGetBufferPtr(&buffer);
   if (ret != SUCCESS) {
     return ret;
   }
 
   unsigned char *slotPointer = buffer + HEADER_SIZE + slotCount + (recordSize * slotNum);
   memcpy(slotPointer, rec, recordSize);
-
-  return Disk::writeBlock(buffer, this->blockNum);
+  
+  // Set dirty bit for this buffer block
+  return StaticBuffer::setDirtyBit(this->blockNum);
 }
