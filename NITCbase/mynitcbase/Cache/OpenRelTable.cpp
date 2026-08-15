@@ -158,3 +158,161 @@ OpenRelTable::~OpenRelTable() {
   // Write back all dirty cache entries to disk
   // Not implementing write-back in this stage
 }
+
+int OpenRelTable::getRelId(char relName[ATTR_SIZE]) {
+  // Special-case relation and attribute catalogs: always available
+  if (strcmp(relName, RELCAT_RELNAME) == 0) {
+    return RELCAT_RELID;
+  }
+  if (strcmp(relName, ATTRCAT_RELNAME) == 0) {
+    return ATTRCAT_RELID;
+  }
+
+  // Check if relation is already open in the open table
+  for (int i = 0; i < MAX_OPEN; i++) {
+    if (!tableMetaInfo[i].free && strcmp(tableMetaInfo[i].relName, relName) == 0) {
+      return i;
+    }
+  }
+
+  // Relation not open
+  return E_RELNOTOPEN;
+}
+
+int OpenRelTable::getFreeOpenRelTableEntry() {
+  // Find a free open-table slot
+  for (int i = 0; i < MAX_OPEN; i++) {
+    if (tableMetaInfo[i].free) {
+      return i;
+    }
+  }
+  // No free slot (cache is full)
+  return E_CACHEFULL;
+}
+
+int OpenRelTable::openRel(char relName[ATTR_SIZE]) {
+  // Check if already open
+  int existingRelId = getRelId(relName);
+  if (existingRelId != E_RELNOTOPEN) {
+    return existingRelId;
+  }
+  
+  // Get a free slot
+  int relId = getFreeOpenRelTableEntry();
+  if (relId < 0) {
+    return relId; // E_CACHEFULL or error
+  }
+  
+  // Find the relation in RELATIONCAT
+  RecBuffer relCatBuffer(RELCAT_BLOCK);
+  HeadInfo relCatHeader;
+  relCatBuffer.getHeader(&relCatHeader);
+  
+  int foundSlot = -1;
+  for (int slot = 0; slot < relCatHeader.numEntries; slot++) {
+    Attribute relRecord[RELCAT_NO_ATTRS];
+    relCatBuffer.getRecord(relRecord, slot);
+    
+    if (strcmp(relRecord[RELCAT_REL_NAME_INDEX].sVal, relName) == 0) {
+      foundSlot = slot;
+      break;
+    }
+  }
+  
+  if (foundSlot == -1) {
+    return E_RELNOTEXIST;
+  }
+  
+  // Load the relation into cache
+  Attribute relRecord[RELCAT_NO_ATTRS];
+  relCatBuffer.getRecord(relRecord, foundSlot);
+  
+  RelCacheEntry *relCacheEntry = new RelCacheEntry();
+  relCacheEntry->dirty = false;
+  relCacheEntry->recId.block = RELCAT_BLOCK;
+  relCacheEntry->recId.slot = foundSlot;
+  
+  RelCacheTable::recordToRelCatEntry(relRecord, &relCacheEntry->relCatEntry);
+  RelCacheTable::relCache[relId] = relCacheEntry;
+  
+  // Load all attributes for this relation
+  int attrBlockNum = ATTRCAT_BLOCK;
+  AttrCacheEntry *attrCacheHead = nullptr;
+  
+  while (attrBlockNum != -1) {
+    RecBuffer attrBuffer(attrBlockNum);
+    HeadInfo attrHeader;
+    attrBuffer.getHeader(&attrHeader);
+    
+    for (int slot = 0; slot < attrHeader.numEntries; slot++) {
+      Attribute attrRecord[ATTRCAT_NO_ATTRS];
+      attrBuffer.getRecord(attrRecord, slot);
+      
+      if (strcmp(attrRecord[ATTRCAT_REL_NAME_INDEX].sVal, relName) == 0) {
+        AttrCacheEntry *newEntry = new AttrCacheEntry();
+        newEntry->dirty = false;
+        newEntry->recId.block = attrBlockNum;
+        newEntry->recId.slot = slot;
+        newEntry->next = nullptr;
+        
+        AttrCacheTable::recordToAttrCatEntry(attrRecord, &newEntry->attrCatEntry);
+        
+        if (attrCacheHead == nullptr) {
+          attrCacheHead = newEntry;
+        } else {
+          AttrCacheEntry *current = attrCacheHead;
+          while (current->next != nullptr) {
+            current = current->next;
+          }
+          current->next = newEntry;
+        }
+      }
+    }
+    
+    attrBlockNum = attrHeader.rblock;
+  }
+  
+  AttrCacheTable::attrCache[relId] = attrCacheHead;
+  
+  // Mark as open in tableMetaInfo
+  tableMetaInfo[relId].free = false;
+  strcpy(tableMetaInfo[relId].relName, relName);
+  
+  return relId;
+}
+
+int OpenRelTable::closeRel(int relId) {
+  // Check if valid relId
+  if (relId < 0 || relId >= MAX_OPEN) {
+    return E_OUTOFBOUND;
+  }
+  
+  // Check if open
+  if (tableMetaInfo[relId].free) {
+    return E_RELNOTOPEN;
+  }
+  
+  // Write back dirty entries if needed (not implemented in this stage)
+  
+  // Free the open-table slot
+  tableMetaInfo[relId].free = true;
+  strcpy(tableMetaInfo[relId].relName, "");
+  
+  // Clear cache entries
+  if (RelCacheTable::relCache[relId] != nullptr) {
+    delete RelCacheTable::relCache[relId];
+    RelCacheTable::relCache[relId] = nullptr;
+  }
+  
+  if (AttrCacheTable::attrCache[relId] != nullptr) {
+    AttrCacheEntry *current = AttrCacheTable::attrCache[relId];
+    while (current != nullptr) {
+      AttrCacheEntry *next = current->next;
+      delete current;
+      current = next;
+    }
+    AttrCacheTable::attrCache[relId] = nullptr;
+  }
+  
+  return SUCCESS;
+}

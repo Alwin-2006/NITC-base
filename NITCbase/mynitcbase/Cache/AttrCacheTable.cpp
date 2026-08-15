@@ -49,3 +49,29 @@ int AttrCacheTable::getAttrCatEntry(int relId, int attrOffset, AttrCatEntry *att
   
   return E_ATTRNOTEXIST;
 }
+int AttrCacheTable::getAttrCatEntry(int relId, char attrName[ATTR_SIZE], AttrCatEntry *attrCatBuf) {
+
+  if(relId < 0 || relId >= MAX_OPEN) {
+    return E_OUTOFBOUND;
+  }
+
+  if(attrCache[relId] == nullptr) {
+    return E_RELNOTOPEN;
+  }
+
+  AttrCacheEntry *current = attrCache[relId];
+  while(current != nullptr)
+  {
+    if (strcmp(current->attrCatEntry.attrName, attrName) == 0)
+    {
+      // copy that Attribute Catalog entry in the Attribute Cache Table to
+      // attrCatBuf.
+      memcpy(attrCatBuf, &current->attrCatEntry, sizeof(AttrCatEntry));
+
+      return SUCCESS;
+    }
+    current = current->next;
+  }
+
+  return E_ATTRNOTEXIST;
+}
