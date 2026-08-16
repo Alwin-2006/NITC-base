@@ -11,7 +11,14 @@ OpenRelTable::OpenRelTable() {
     tableMetaInfo[i].free = true;
     strcpy(tableMetaInfo[i].relName, "");
   }
-  
+
+  // Reserve relation and attribute catalog slots.
+  tableMetaInfo[RELCAT_RELID].free = false;
+  strcpy(tableMetaInfo[RELCAT_RELID].relName, RELCAT_RELNAME);
+
+  tableMetaInfo[ATTRCAT_RELID].free = false;
+  strcpy(tableMetaInfo[ATTRCAT_RELID].relName, ATTRCAT_RELNAME);
+
   // Load the catalog entries into the caches
   // RELATIONCAT has relId = 0 and is stored at RELCAT_BLOCK
   {
@@ -28,6 +35,8 @@ OpenRelTable::OpenRelTable() {
     // Get the record for RELATIONCAT from the buffer
     Attribute relCatRecord[RELCAT_NO_ATTRS];
     relCatBuffer.getRecord(relCatRecord, RELCAT_SLOTNUM_FOR_RELCAT);
+
+    
     
     // Convert record to RelCatEntry
     RelCacheTable::recordToRelCatEntry(relCatRecord, &relCacheEntry->relCatEntry);
@@ -35,7 +44,7 @@ OpenRelTable::OpenRelTable() {
     // Store in cache at relId = 0
     RelCacheTable::relCache[RELCAT_RELID] = relCacheEntry;
   }
-  
+
   // ATTRIBUTECAT has relId = 1 and is stored at RELCAT_BLOCK (catalog block), slot 1
   {
     RecBuffer relCatBuffer(RELCAT_BLOCK);
@@ -58,7 +67,7 @@ OpenRelTable::OpenRelTable() {
     // Store in cache at relId = 1
     RelCacheTable::relCache[ATTRCAT_RELID] = relCacheEntry;
   }
-  
+
   // Load attribute cache entries for RELATIONCAT
   {
     int attrBlockNum = ATTRCAT_BLOCK;
@@ -155,8 +164,30 @@ OpenRelTable::OpenRelTable() {
 }
 
 OpenRelTable::~OpenRelTable() {
-  // Write back all dirty cache entries to disk
-  // Not implementing write-back in this stage
+
+  // close all open relations (from rel-id = 2 onwards. Why?)
+  for (int i = 2; i < MAX_OPEN; ++i) {
+    if (!tableMetaInfo[i].free) {
+      OpenRelTable::closeRel(i); // we will implement this function later
+    }
+  }
+
+  for(int i = 0; i < MAX_OPEN; ++i) {
+    if (RelCacheTable::relCache[i] != nullptr) {
+      delete RelCacheTable::relCache[i];
+      RelCacheTable::relCache[i] = nullptr;
+    }
+    if (AttrCacheTable::attrCache[i] != nullptr) {
+      AttrCacheEntry *current = AttrCacheTable::attrCache[i];
+      while (current != nullptr) {
+        AttrCacheEntry *next = current->next;
+        delete current;
+        current = next;
+      }
+      AttrCacheTable::attrCache[i] = nullptr;
+    }
+  }
+  // free the memory allocated for rel-id 0 and 1 in the caches
 }
 
 int OpenRelTable::getRelId(char relName[ATTR_SIZE]) {
@@ -180,8 +211,8 @@ int OpenRelTable::getRelId(char relName[ATTR_SIZE]) {
 }
 
 int OpenRelTable::getFreeOpenRelTableEntry() {
-  // Find a free open-table slot
-  for (int i = 0; i < MAX_OPEN; i++) {
+  // Find a free open-table slot. User tables start at rel-id 2.
+  for (int i = 2; i < MAX_OPEN; i++) {
     if (tableMetaInfo[i].free) {
       return i;
     }
@@ -286,24 +317,30 @@ int OpenRelTable::closeRel(int relId) {
   if (relId < 0 || relId >= MAX_OPEN) {
     return E_OUTOFBOUND;
   }
-  
+
+  // Do not allow closing the system catalogs directly
+  if (relId == RELCAT_RELID || relId == ATTRCAT_RELID) {
+    return E_NOTPERMITTED;
+  }
+
   // Check if open
   if (tableMetaInfo[relId].free) {
     return E_RELNOTOPEN;
   }
-  
+
   // Write back dirty entries if needed (not implemented in this stage)
-  
+
+
   // Free the open-table slot
   tableMetaInfo[relId].free = true;
   strcpy(tableMetaInfo[relId].relName, "");
-  
+
   // Clear cache entries
   if (RelCacheTable::relCache[relId] != nullptr) {
     delete RelCacheTable::relCache[relId];
     RelCacheTable::relCache[relId] = nullptr;
   }
-  
+
   if (AttrCacheTable::attrCache[relId] != nullptr) {
     AttrCacheEntry *current = AttrCacheTable::attrCache[relId];
     while (current != nullptr) {
@@ -313,6 +350,6 @@ int OpenRelTable::closeRel(int relId) {
     }
     AttrCacheTable::attrCache[relId] = nullptr;
   }
-  
+
   return SUCCESS;
 }
