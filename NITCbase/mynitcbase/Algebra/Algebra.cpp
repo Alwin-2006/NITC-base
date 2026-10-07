@@ -106,6 +106,46 @@ int Algebra::select(char srcRel[ATTR_SIZE], char targetRel[ATTR_SIZE], char attr
   return SUCCESS;
 }
 
+int Algebra::insert(char relName[ATTR_SIZE], int numberOfAttributes, char record[][ATTR_SIZE]) {
+  int relId = OpenRelTable::getRelId(relName);
+  if (relId == E_RELNOTOPEN) {
+    return E_RELNOTOPEN;
+  }
+
+  RelCatEntry relCatEntry;
+  int ret = RelCacheTable::getRelCatEntry(relId, &relCatEntry);
+  if (ret != SUCCESS) {
+    return ret;
+  }
+
+  if (numberOfAttributes != relCatEntry.numAttrs) {
+    return E_NATTRMISMATCH;
+  }
+
+  Attribute values[125];
+  memset(values, 0, sizeof(values));
+
+  for (int i = 0; i < numberOfAttributes; i++) {
+    AttrCatEntry attrCatEntry;
+    ret = AttrCacheTable::getAttrCatEntry(relId, i, &attrCatEntry);
+    if (ret != SUCCESS) {
+      return ret;
+    }
+
+    if (attrCatEntry.attrType == NUMBER) {
+      if (!isNumber(record[i])) {
+        return E_ATTRTYPEMISMATCH;
+      }
+      values[i].nVal = atof(record[i]);
+    } else {
+      memset(values[i].sVal, 0, ATTR_SIZE);
+      strcpy(values[i].sVal, record[i]);
+    }
+  }
+
+  return BlockAccess::insert(relId, values);
+}
+
 
 // will return if a string can be parsed as a floating point number
 bool isNumber(char *str) {

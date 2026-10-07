@@ -227,67 +227,68 @@ int OpenRelTable::openRel(char relName[ATTR_SIZE]) {
   if (existingRelId != E_RELNOTOPEN) {
     return existingRelId;
   }
-  
+
+  // Fallback scan of the on-disk relation catalog in case the in-memory cache was not populated
+  // or the catalog record is not yet in the active open-relation cache.
+  int foundSlot = -1;
+  RecBuffer relCatBuffer(RELCAT_BLOCK);
+  HeadInfo relCatHeader;
+  int ret = relCatBuffer.getHeader(&relCatHeader);
+  if (ret == SUCCESS) {
+    for (int slot = 0; slot < relCatHeader.numEntries; slot++) {
+      Attribute relRecord[RELCAT_NO_ATTRS];
+      ret = relCatBuffer.getRecord(relRecord, slot);
+      if (ret == SUCCESS && strcmp(relRecord[RELCAT_REL_NAME_INDEX].sVal, relName) == 0) {
+        foundSlot = slot;
+        break;
+      }
+    }
+  }
+
+  if (foundSlot == -1) {
+    return E_RELNOTEXIST;
+  }
+
   // Get a free slot
   int relId = getFreeOpenRelTableEntry();
   if (relId < 0) {
     return relId; // E_CACHEFULL or error
   }
-  
-  // Find the relation in RELATIONCAT
-  RecBuffer relCatBuffer(RELCAT_BLOCK);
-  HeadInfo relCatHeader;
-  relCatBuffer.getHeader(&relCatHeader);
-  
-  int foundSlot = -1;
-  for (int slot = 0; slot < relCatHeader.numEntries; slot++) {
-    Attribute relRecord[RELCAT_NO_ATTRS];
-    relCatBuffer.getRecord(relRecord, slot);
-    
-    if (strcmp(relRecord[RELCAT_REL_NAME_INDEX].sVal, relName) == 0) {
-      foundSlot = slot;
-      break;
-    }
-  }
-  
-  if (foundSlot == -1) {
-    return E_RELNOTEXIST;
-  }
-  
+
   // Load the relation into cache
   Attribute relRecord[RELCAT_NO_ATTRS];
   relCatBuffer.getRecord(relRecord, foundSlot);
-  
+
   RelCacheEntry *relCacheEntry = new RelCacheEntry();
   relCacheEntry->dirty = false;
   relCacheEntry->recId.block = RELCAT_BLOCK;
   relCacheEntry->recId.slot = foundSlot;
-  
+
   RelCacheTable::recordToRelCatEntry(relRecord, &relCacheEntry->relCatEntry);
   RelCacheTable::relCache[relId] = relCacheEntry;
-  
+
   // Load all attributes for this relation
   int attrBlockNum = ATTRCAT_BLOCK;
   AttrCacheEntry *attrCacheHead = nullptr;
-  
+
   while (attrBlockNum != -1) {
     RecBuffer attrBuffer(attrBlockNum);
     HeadInfo attrHeader;
     attrBuffer.getHeader(&attrHeader);
-    
+
     for (int slot = 0; slot < attrHeader.numEntries; slot++) {
       Attribute attrRecord[ATTRCAT_NO_ATTRS];
       attrBuffer.getRecord(attrRecord, slot);
-      
+
       if (strcmp(attrRecord[ATTRCAT_REL_NAME_INDEX].sVal, relName) == 0) {
         AttrCacheEntry *newEntry = new AttrCacheEntry();
         newEntry->dirty = false;
         newEntry->recId.block = attrBlockNum;
         newEntry->recId.slot = slot;
         newEntry->next = nullptr;
-        
+
         AttrCacheTable::recordToAttrCatEntry(attrRecord, &newEntry->attrCatEntry);
-        
+
         if (attrCacheHead == nullptr) {
           attrCacheHead = newEntry;
         } else {
@@ -299,16 +300,16 @@ int OpenRelTable::openRel(char relName[ATTR_SIZE]) {
         }
       }
     }
-    
+
     attrBlockNum = attrHeader.rblock;
   }
-  
+
   AttrCacheTable::attrCache[relId] = attrCacheHead;
-  
+
   // Mark as open in tableMetaInfo
   tableMetaInfo[relId].free = false;
   strcpy(tableMetaInfo[relId].relName, relName);
-  
+
   return relId;
 }
 
@@ -328,8 +329,47 @@ int OpenRelTable::closeRel(int relId) {
     return E_RELNOTOPEN;
   }
 
-  // Write back dirty entries if needed (not implemented in this stage)
+  // Write back dirty relation catalog cache entry to the underlying buffer block.
+  if (RelCacheTable::relCache[relId] != nullptr && RelCacheTable::relCache[relId]->dirty) {
+    RecBuffer relCatBuf(RELCAT_BLOCK);
+    HeadInfo relCatHeader;
+    int ret = relCatBuf.getHeader(&relCatHeader);
+    if (ret != SUCCESS) {
+      return ret;
+    }
 
+    int slot = RelCacheTable::relCache[relId]->recId.slot;
+    if (slot < 0 || slot >= relCatHeader.numEntries) {
+      return E_INVALID;
+    }
+
+    Attribute relCatRecord[RELCAT_NO_ATTRS];
+    RelCacheTable::relCatEntryToRecord(&RelCacheTable::relCache[relId]->relCatEntry, relCatRecord);
+    ret = relCatBuf.setRecord(relCatRecord, slot);
+    if (ret != SUCCESS) {
+      return ret;
+    }
+
+    RelCacheTable::relCache[relId]->dirty = false;
+  }
+
+  // Write back any dirty attribute catalog entries for this relation.
+  if (AttrCacheTable::attrCache[relId] != nullptr) {
+    AttrCacheEntry *current = AttrCacheTable::attrCache[relId];
+    while (current != nullptr) {
+      if (current->dirty) {
+        RecBuffer attrBuf(current->recId.block);
+        Attribute attrRecord[ATTRCAT_NO_ATTRS];
+        AttrCacheTable::attrCatEntryToRecord(&current->attrCatEntry, attrRecord);
+        int ret = attrBuf.setRecord(attrRecord, current->recId.slot);
+        if (ret != SUCCESS) {
+          return ret;
+        }
+        current->dirty = false;
+      }
+      current = current->next;
+    }
+  }
 
   // Free the open-table slot
   tableMetaInfo[relId].free = true;
